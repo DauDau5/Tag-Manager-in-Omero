@@ -1,5 +1,5 @@
 =========================================
- OMERO ROI Tag Manager
+ OMERO  Tag Manager
 =========================================
 
 Description:
