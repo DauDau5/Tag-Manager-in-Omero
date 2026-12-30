@@ -18,7 +18,7 @@ from omero.sys import ParametersI
 # Config
 # ---------------------------------------------------------------------------
 APP_TITLE = "OMERO ROI Tag Manager"
-DEFAULT_HOST = "xxx"
+DEFAULT_HOST = ""   # e.g. "omero.example.org"
 DEFAULT_PORT = 4064
 SETTINGS_FILE = os.path.join(os.path.expanduser("~"), ".omero_roi_tagsets.json")
 
@@ -27,18 +27,26 @@ TAGSET_NS = "openmicroscopy.org/omero/insight/tagset"
 # category key -> (tag set name shown in OMERO, tag set description)
 CATEGORIES = {
     "taxonomy": ("Taxonomy", "Species / taxa identified in ROIs"),
-    "classification": (
-        "Classification",
-        "ROI quality and status labels (good_photograph, contamination, ...)",
+    "features": (
+        "Features",
+        "ROI features and labels (good_photograph, contamination, ...)",
     ),
+}
+
+# Old tag set names that are renamed to the current one when found
+LEGACY_TAGSET_NAMES = {
+    "features": ["Classification", "Clasificacion", "Clasificación"],
 }
 
 CATEGORY_ALIASES = {
     "taxonomy": "taxonomy", "taxonomia": "taxonomy", "taxonomía": "taxonomy",
     "species": "taxonomy", "especies": "taxonomy", "especie": "taxonomy",
-    "classification": "classification", "clasificacion": "classification",
-    "clasificación": "classification", "comment": "classification",
-    "comentario": "classification", "label": "classification",
+    "features": "features", "feature": "features",
+    "caracteristicas": "features", "características": "features",
+    # old names still accepted in CSV files
+    "classification": "features", "clasificacion": "features",
+    "clasificación": "features", "comment": "features",
+    "comentario": "features", "label": "features",
 }
 
 TAG_COLUMN_NAMES = ("tag", "name", "species", "especie", "taxon")
@@ -52,7 +60,7 @@ SAVE_CHUNK = 500
 def normalize_category(value, where=""):
     key = (value or "").strip().lower()
     if key not in CATEGORY_ALIASES:
-        raise ValueError(f"Unknown category '{value}'{where}. "
+        raise ValueError(f"Unknown value '{value}' in column 'group'{where}. "
                          f"Use: {', '.join(CATEGORIES)}")
     return CATEGORY_ALIASES[key]
 
@@ -109,12 +117,14 @@ def read_csv(path, default_category):
         tag = row[tag_idx].strip() if tag_idx < len(row) else ""
         if not tag:
             continue
-        cat_raw = col(row, "category") or default_category
+        # 'group' = tag set of the row (taxonomy | features);
+        # 'category' still accepted for older files
+        cat_raw = col(row, "group") or col(row, "category") or default_category
         out.append({
             "tag": tag,
             "description": col(row, "description"),
             "category": normalize_category(cat_raw, f" ({src}, line {n})"),
-            "group": col(row, "group"),
+            "group": "",
             "source": src,
         })
     return out
@@ -202,11 +212,34 @@ class GroupTags:
                 return t
         return cands[0]
 
+    def find_tagset(self, category):
+        """Current tag set of a category, or its legacy-named one (e.g. the old
+        'Classification' for 'features'). None if the group has neither."""
+        ts = self.tagsets.get(CATEGORIES[category][0].lower())
+        if ts is None:
+            for old in LEGACY_TAGSET_NAMES.get(category, []):
+                ts = self.tagsets.get(old.lower())
+                if ts is not None:
+                    break
+        return ts
+
     def ensure_tagset(self, category, dry_run):
         name, desc = CATEGORIES[category]
         ts = self.tagsets.get(name.lower())
         if ts is not None:
             return ts.id.val
+        for old in LEGACY_TAGSET_NAMES.get(category, []):
+            legacy = self.tagsets.get(old.lower())
+            if legacy is None:
+                continue
+            self.log(f"    ~ tag set '{unwrap(legacy.textValue)}' renamed to '{name}'")
+            if not dry_run:
+                legacy.setTextValue(rstring(name))
+                legacy.setDescription(rstring(desc))
+                legacy = self.us.saveAndReturnObject(legacy, self.ctx)
+            del self.tagsets[old.lower()]
+            self.tagsets[name.lower()] = legacy
+            return legacy.id.val
         self.log(f"    + tag set '{name}' (new)")
         if dry_run:
             return None
@@ -232,11 +265,8 @@ class GroupTags:
 
         for category, items in by_cat.items():
             ts_name = CATEGORIES[category][0]
-            other_ids = {
-                self.tagsets[CATEGORIES[c][0].lower()].id.val
-                for c in CATEGORIES
-                if c != category and CATEGORIES[c][0].lower() in self.tagsets
-            }
+            other_ids = {self.find_tagset(c).id.val for c in CATEGORIES
+                         if c != category and self.find_tagset(c) is not None}
             ts_id = self.ensure_tagset(category, dry_run)
             self.log(f"    [{ts_name}] {len(items)} tag(s)")
 
@@ -302,12 +332,10 @@ class GroupTags:
         """Status of one row in this group without writing:
         'new' | 'in_set' (already there, will be skipped) | 'link' (tag exists
         but not in the tag set). Second value: also in the other tag set."""
-        ts_name = CATEGORIES[row["category"]][0]
-        ts = self.tagsets.get(ts_name.lower())
+        ts = self.find_tagset(row["category"])
         ts_id = ts.id.val if ts is not None else None
-        other_ids = {t.id.val for k, t in self.tagsets.items()
-                     if k in {CATEGORIES[c][0].lower() for c in CATEGORIES}
-                     and k != ts_name.lower()}
+        other_ids = {self.find_tagset(c).id.val for c in CATEGORIES
+                     if c != row["category"] and self.find_tagset(c) is not None}
         ex = self.pick_existing(row["tag"], ts_id)
         if ex is None:
             return "new", False, None
@@ -615,7 +643,6 @@ class GroupsWindow(StepWindow):
         sf = ttk.Frame(self.body)
         sf.pack(fill="x")
         ttk.Button(sf, text="All", width=6, command=lambda: self.lb.select_set(0, "end")).pack(side="left")
-        ttk.Button(sf, text="None", width=6, command=lambda: self.lb.select_clear(0, "end")).pack(side="left", padx=4)
 
         ttk.Label(self.body, text="Or type group IDs / names (comma separated):").pack(anchor="w", pady=(10, 0))
         self.v_extra = tk.StringVar(value=self.ctl.extra_refs)
@@ -791,9 +818,9 @@ class PreviewWindow(StepWindow):
 
         tf = ttk.Frame(self.body)
         tf.pack(fill="both", expand=True, pady=6)
-        cols = ("status", "tag", "category", "group", "description", "source")
+        cols = ("status", "tag", "group", "description", "source")
         self.tv = ttk.Treeview(tf, columns=cols, show="headings")
-        for c, w in zip(cols, (170, 190, 95, 85, 140, 110)):
+        for c, w in zip(cols, (180, 220, 100, 160, 120)):
             self.tv.heading(c, text=c.capitalize())
             self.tv.column(c, width=w)
         self.tv.tag_configure("new", foreground="#1a7f37")
@@ -842,7 +869,6 @@ class PreviewWindow(StepWindow):
                 txt += "  ⚠ other tag set"
                 tag = "warn"
             self.tv.insert("", "end", values=(txt, r["tag"], r["category"],
-                                              r["group"] or "(selected)",
                                               r["description"], r["source"]), tags=(tag,))
 
     def check(self):
@@ -933,7 +959,7 @@ class ManualWindow(StepWindow):
         cf = ttk.Frame(self.body)
         cf.pack(fill="x", pady=(8, 4))
         ttk.Label(cf, text="Category:").pack(side="left")
-        self.v_cat = tk.StringVar(value="classification")
+        self.v_cat = tk.StringVar(value="features")
         ttk.Combobox(cf, textvariable=self.v_cat, values=list(CATEGORIES),
                      state="readonly", width=14).pack(side="left", padx=4)
 
@@ -1002,7 +1028,7 @@ class ViewWindow(StepWindow):
                 g = self.tv.insert("", "end", text=f"{name}  (id {gid}) — {total} tag(s)", open=True)
                 for ts, tags in data.items():
                     n = self.tv.insert(g, "end", text=f"{ts} ({len(tags)})",
-                                       open=ts in ("Taxonomy", "Classification"))
+                                       open=ts in ("Taxonomy", "Features", "Classification"))
                     for t in tags:
                         self.tv.insert(n, "end", text=t)
             self.v_status.set(f"{len(res)} group(s)")
