@@ -1,0 +1,9 @@
+tag,description,group
+Pollen1,example pollen,taxonomy
+Pollen2,example pollen,taxonomy
+Pollen3,example pollen,taxonomy
+Pollen4,example pollen,taxonomy
+good_photograph,High-quality image,features
+contamination,Contamination detected,features
+ident_doubt,Identification uncertain,features
+broken,Specimen damaged or fragmented,features
