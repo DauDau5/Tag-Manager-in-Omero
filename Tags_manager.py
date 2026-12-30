@@ -60,7 +60,7 @@ SAVE_CHUNK = 500
 def normalize_category(value, where=""):
     key = (value or "").strip().lower()
     if key not in CATEGORY_ALIASES:
-        raise ValueError(f"Unknown value '{value}' in column 'group'{where}. "
+        raise ValueError(f"Unknown value '{value}' in column 'category'{where}. "
                          f"Use: {', '.join(CATEGORIES)}")
     return CATEGORY_ALIASES[key]
 
@@ -117,9 +117,9 @@ def read_csv(path, default_category):
         tag = row[tag_idx].strip() if tag_idx < len(row) else ""
         if not tag:
             continue
-        # 'group' = tag set of the row (taxonomy | features);
-        # 'category' still accepted for older files
-        cat_raw = col(row, "group") or col(row, "category") or default_category
+        # 'category' = tag set of the row (taxonomy | features);
+        # 'group' still accepted for files made with the previous version
+        cat_raw = col(row, "category") or col(row, "group") or default_category
         out.append({
             "tag": tag,
             "description": col(row, "description"),
@@ -818,7 +818,7 @@ class PreviewWindow(StepWindow):
 
         tf = ttk.Frame(self.body)
         tf.pack(fill="both", expand=True, pady=6)
-        cols = ("status", "tag", "group", "description", "source")
+        cols = ("status", "tag", "category", "description", "source")
         self.tv = ttk.Treeview(tf, columns=cols, show="headings")
         for c, w in zip(cols, (180, 220, 100, 160, 120)):
             self.tv.heading(c, text=c.capitalize())
